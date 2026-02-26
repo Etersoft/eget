@@ -12,17 +12,21 @@ Check https://github.com/Etersoft/eepm for universal instruction how to install 
 
 Basic usage:
 ```
-eget [options] http://somesite.ru/dir/file.log
+eget [options] http://somesite.ru/dir/file1.log http://somesite.ru/dir/file2.log
 ```
-or with wildcard in filename:
+
+Wildcard in URL — the URL is split into directory + mask, the directory listing page is
+fetched and files matching the mask are downloaded (server must provide a directory index):
 ```
-eget [options] http://somesite.ru/dir/na*.log
+eget [options] "http://somesite.ru/dir/na*.log"
 ```
-or with file mask for site page search:
+
+Page search — eget fetches any page HTML, extracts all links (`<a href=...>`) and downloads
+those matching the mask (works on any page with links, not just directory listings,
+e.g. release pages, download pages):
 ```
-eget [options] http://somesite.ru/page na*.log
+eget [options] http://somesite.ru/page "na*.log"
 ```
-latest form will retrieve the site page source, search for ahref with file by file mask and print out found url(s).
 
 Options:
 ```
