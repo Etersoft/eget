@@ -100,6 +100,21 @@ EGET_IPFS_DB=/path/to/file.txt
 ```
 file with text database of URL CID filename accordance
 
+For a shared database, use one writer and read-only consumers:
+
+- `EGET_IPFS_FORCE_LOAD=1` downloads from the original URL even on a cache hit.
+- `EGET_IPFS_VERIFY=1` checks files before adding them to IPFS. Unsupported
+  formats and unchecked streams are rejected. Type 2 AppImages require 7-Zip
+  to test the embedded SquashFS without running the application. This does
+  not verify the publisher's signature.
+- `EGET_IPFS_ONLY=1` prevents direct download on a database miss or a failed
+  IPFS fetch. Use with an active IPFS database and without force loading.
+- `EGET_IPFS_HITS=/path/to/log` appends a URL and CID after each successful
+  download from the database.
+- `EGET_GITHUB_CACHE=/path/to/directory` caches GitHub repository API responses
+  requested with `-O-`. Create a fresh directory for each run. Only the writer
+  with `EGET_IPFS_FORCE_LOAD=1` fetches missing responses; readers fail on a miss.
+
 ```
 EGET_IPFS_API=
 ```

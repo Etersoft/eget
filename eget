@@ -265,6 +265,44 @@ is_html_file()
         | grep -qiE '<!doctype html|<html[ >]|<head[ >]'
 }
 
+# Strict mode for the IPFS writer. Check the upstream name even with -O.
+verify_ipfs_file()
+{
+    local file="$1" name="$2" digests
+    [ -s "$file" ] && [ -f "$file" ] || return 1
+    case "$file" in /*) ;; *) file="./$file" ;; esac
+    case "$name" in
+        *.rpm)
+            # ALT rpm may reject a newer signature even when the file is intact.
+            # A header digest alone says nothing about the payload.
+            digests="$(LC_ALL=C rpm -Kv --nosignature "$file" 2>&1)" || :
+            echo "$digests" | grep -qi 'digest:.*BAD' && return 1
+            echo "$digests" | grep -qiE '^[[:space:]]*(MD5|Payload SHA[0-9]+) digest: OK'
+            ;;
+        *.deb|*.udeb)
+            dpkg-deb --info "$file" >/dev/null && dpkg-deb --contents "$file" >/dev/null ;;
+        *.[Aa]pp[Ii]mage)
+            # Type 2: ELF magic, AI\x02 at offset 8, then a SquashFS payload.
+            # Test the embedded filesystem without executing the downloaded runtime.
+            case "$(od -An -tx1 -N11 "$file" | tr -d '[:space:]')" in
+                7f454c46????????414902) 7z t -tSquashFS "$file" </dev/null >/dev/null ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *.zip) unzip -tqq "$file" </dev/null ;;
+        *.7z) 7z t "$file" </dev/null >/dev/null ;;
+        *.tar) tar -tf "$file" >/dev/null ;;
+        *.gz|*.tgz) gzip -t "$file" ;;
+        *.xz) xz -t "$file" ;;
+        *.bz2) bzip2 -t "$file" ;;
+        *.zst) zstd -qt "$file" ;;
+        *) info "No integrity check for $name"; return 1 ;;
+    esac || return 1
+    case "$name" in
+        *.tar.*|*.tgz) tar -tf "$file" >/dev/null ;;
+    esac
+}
+
 is_ipfs_hash()
 {
     # CIDv0: starts with Qm, 46 chars, alphanumeric only
@@ -1014,6 +1052,23 @@ get_url_by_cid()
 ORIG_EGET_BACKEND="$EGET_BACKEND"
 
 ipfs_mode="$EGET_IPFS"
+
+# Reuse the downloader's GitHub metadata in parallel play tests. Only the
+# writer may contact the API; a cache miss must not fan out to all runners.
+github_json=
+if [ -n "$EGET_GITHUB_CACHE" ] && [ "$TARGETFILE" = "-" ] && [ -z "$2" ] ; then
+    case "$1" in
+        https://api.github.com/repos/*)
+            cache_key="$(printf '%s' "$1" | sha256sum)" || exit 1
+            github_json="$EGET_GITHUB_CACHE/${cache_key%% *}.json"
+            if [ -s "$github_json" ] ; then
+                cat "$github_json"
+                exit
+            fi
+            [ -n "$EGET_IPFS_FORCE_LOAD" ] || fatal "No cached GitHub response for $1"
+            ;;
+    esac
+fi
 
 # enable auto mode when set $EGET_IPFS_DB
 [ -z "$ipfs_mode" ] && [ -n "$EGET_IPFS_DB" ] && ipfs_mode="auto"
@@ -2177,6 +2232,7 @@ if [ -n "$ipfs_mode" ] && [ -n "$EGET_IPFS_DB" ] &&  ! is_ipfsurl "$1"  ; then
 download_to_ipfs()
 {
     local URL="$1"
+    [ -z "$EGET_IPFS_VERIFY" ] || fatal "Cannot verify a stream before adding it to IPFS."
     local res
     #res="$(url_scat "$URL" | ipfs_put )" || return
     #res="$(echo "$res" | grep "^added Qm")" || return 1
@@ -2297,13 +2353,21 @@ sget()
             fi
         fi
         [ "$URL" = "$REALURL" ] && info "$URL -> $CID -> $TARGET" || info "$URL -> $REALURL -> $CID -> $TARGET"
-        ipfs_get "$CID" "$TARGET" && return
+        if ipfs_get "$CID" "$TARGET" ; then
+            if [ -n "$EGET_IPFS_HITS" ] ; then
+                printf '%s %s\n' "$REALURL" "$CID" >> "$EGET_IPFS_HITS" || return 1
+            fi
+            return 0
+        fi
 
         # fail get from IPFS, fallback
+        [ -z "$EGET_IPFS_ONLY" ] || fatal "Failed to get $CID from IPFS"
         url_sget "$REALURL" "$TARGET"
         return
     fi
 
+
+    [ -z "$EGET_IPFS_ONLY" ] || fatal "No IPFS entry for $REALURL"
 
     # download and put to IPFS
     local FN="$(url_get_filename "$REALURL")" || return
@@ -2319,6 +2383,7 @@ sget()
 
     if [ -n "$GETIPFSCID" ] ; then
          # add to IPFS and print out CID
+         [ -z "$EGET_IPFS_VERIFY" ] || fatal "Cannot add an unchecked URL to IPFS."
          CID="$(ipfs_put --progress "$REALURL")" || return
          echo "$CID"
          exit
@@ -2333,6 +2398,10 @@ sget()
 
     # don't do ipfs put when gateway is using
     [ "$ipfs_mode" = "gateway" ] && return
+
+    if [ -n "$EGET_IPFS_VERIFY" ] ; then
+        verify_ipfs_file "$TARGET" "$FN" || fatal "Integrity check failed for '$FN'. Not adding to IPFS."
+    fi
 
     CID="$(ipfs_put --progress "$TARGET")" || return
 
@@ -2771,6 +2840,16 @@ fi
 
 # If there is no wildcard symbol like asterisk, just download
 if [ -z "$SEPMASK" ] && ! is_wildcard "$MASK" ; then
+    if [ -n "$github_json" ] ; then
+        tmp_json="$(mktemp "$EGET_GITHUB_CACHE/.response.XXXXXX")" || exit 1
+        if sget "$1" "-" > "$tmp_json" && [ -s "$tmp_json" ]; then
+            mv "$tmp_json" "$github_json" || exit 1
+            cat "$github_json"
+            exit
+        fi
+        rm -f "$tmp_json"
+        exit 1
+    fi
     sget "$1" "$TARGETFILE"
     exit
 fi
